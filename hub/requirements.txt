@@ -1,0 +1,5 @@
+jupyterhub==4.0.2
+dockerspawner==12.1.0
+jupyterhub-nativeauthenticator==1.2.0
+oauthenticator==16.0.0
+psycopg2-binary==2.9.7

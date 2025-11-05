@@ -1,0 +1,81 @@
+http:
+  routers:
+    # JupyterHub routes (higher priority)
+    jupyterhub-spawn:
+      rule: "Host(`localhost`) && PathPrefix(`/hub/spawn`)"
+      priority: 10
+      service: jupyterhub
+      tls: {}
+
+    jupyterhub-user:
+      rule: "Host(`localhost`) && PathPrefix(`/user/`)"
+      priority: 10
+      service: jupyterhub
+      tls: {}
+
+    jupyterhub-api:
+      rule: "Host(`localhost`) && PathPrefix(`/hub/api`)"
+      priority: 10
+      service: jupyterhub
+      tls: {}
+
+    jupyterhub-admin:
+      rule: "Host(`localhost`) && PathPrefix(`/hub/admin`)"
+      priority: 10
+      service: jupyterhub
+      tls: {}
+
+    jupyterhub-home:
+      rule: "Host(`localhost`) && PathPrefix(`/hub/home`)"
+      priority: 10
+      service: jupyterhub
+      tls: {}
+
+    jupyterhub-root:
+      rule: "Host(`localhost`) && PathPrefix(`/hub`)"
+      priority: 9
+      service: jupyterhub
+      tls: {}
+
+    # API service routes (higher priority than frontend)
+    api:
+      rule: "Host(`localhost`) && PathPrefix(`/api/`)"
+      priority: 15
+      service: api
+      middlewares:
+        - api-strip-prefix
+      tls: {}
+
+    # Frontend dashboard (catch-all)
+    frontend:
+      rule: "Host(`localhost`)"
+      priority: 1
+      service: frontend
+      tls: {}
+
+  services:
+    frontend:
+      loadBalancer:
+        servers:
+          - url: "http://frontend:3000"
+
+    jupyterhub:
+      loadBalancer:
+        servers:
+          - url: "http://jupyterhub:8000"
+
+    api:
+      loadBalancer:
+        servers:
+          - url: "http://api:8001"
+
+  middlewares:
+    api-strip-prefix:
+      stripPrefix:
+        prefixes:
+          - "/api"
+
+tls:
+  certificates:
+    - certFile: /etc/certs/cert.crt
+      keyFile: /etc/certs/cert.key

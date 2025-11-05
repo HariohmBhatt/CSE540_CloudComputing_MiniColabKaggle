@@ -1,0 +1,167 @@
+services:
+  # Traefik Reverse Proxy (with self-signed TLS)
+  traefik:
+    image: traefik:v2.10
+    container_name: traefik
+    command:
+      - "--api.insecure=true"
+      - "--providers.docker=true"
+      - "--providers.docker.exposedbydefault=false"
+      - "--entrypoints.websecure.address=:443"
+      - "--providers.file.directory=/etc/traefik/dynamic"
+    ports:
+      - "443:443"
+      - "8080:8080"  # Traefik dashboard
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+      - ./certs:/etc/certs:ro
+      - ./traefik-dynamic.yml:/etc/traefik/dynamic/traefik-dynamic.yml:ro
+    networks:
+      - minicolab-net
+    restart: unless-stopped
+
+  # JupyterHub
+  hub:
+    build:
+      context: ./hub
+      dockerfile: Dockerfile
+    container_name: jupyterhub
+    environment:
+      - DOCKER_NETWORK_NAME=minicolab-net
+      - DOCKER_NOTEBOOK_IMAGE=minicolab/datascience:latest
+      - JUPYTERHUB_CRYPT_KEY=${JUPYTERHUB_CRYPT_KEY:-generate_me_with_openssl}
+      - POSTGRES_HOST=postgres
+      - POSTGRES_PORT=5432
+      - POSTGRES_DB=minicolab
+      - POSTGRES_USER=minicolab_admin
+      - POSTGRES_PASSWORD=${POSTGRES_PASSWORD:-secure_postgres_password_2025!}
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:rw
+      - ./data/hub-db:/srv/jupyterhub
+      - ./hub/jupyterhub_config.py:/srv/jupyterhub/jupyterhub_config.py:ro
+    networks:
+      - minicolab-net
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      minio:
+        condition: service_healthy
+
+  # Custom User Notebook Image (built on-demand)
+  user-notebook:
+    build:
+      context: ./images/user-notebook
+      dockerfile: Dockerfile
+    container_name: user-notebook-builder
+    networks:
+      - minicolab-net
+    profiles:
+      - build  # Only build when needed
+
+  # MinIO S3-compatible storage
+  minio:
+    image: minio/minio:latest
+    container_name: minio
+    command: server /data --console-address ":9001"
+    environment:
+      - MINIO_ROOT_USER=${MINIO_ROOT_USER:-minioadmin}
+      - MINIO_ROOT_PASSWORD=${MINIO_ROOT_PASSWORD:-minioadmin123}
+    volumes:
+      - ./data/minio-data:/data
+    ports:
+      - "9000:9000"  # S3 API
+      - "9001:9001"  # Web console
+    networks:
+      - minicolab-net
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:9000/minio/health/live"]
+      interval: 30s
+      timeout: 20s
+      retries: 3
+
+  # MinIO bucket initialization (runs once)
+  minio-init:
+    image: minio/mc:latest
+    container_name: minio-init
+    depends_on:
+      - minio
+    entrypoint: >
+      /bin/sh -c "
+      sleep 10;
+      mc alias set myminio http://minio:9000 ${MINIO_ROOT_USER:-minioadmin} ${MINIO_ROOT_PASSWORD:-minioadmin123};
+      mc mb myminio/user-artifacts --ignore-existing;
+      mc mb myminio/shared --ignore-existing;
+      mc mb myminio/datasets --ignore-existing;
+      mc mb myminio/backups --ignore-existing;
+      echo 'MinIO buckets initialized';
+      "
+    networks:
+      - minicolab-net
+
+  # PostgreSQL Database
+  postgres:
+    image: postgres:15-alpine
+    container_name: minicolab-postgres
+    environment:
+      - POSTGRES_DB=minicolab
+      - POSTGRES_USER=minicolab_admin
+      - POSTGRES_PASSWORD=${POSTGRES_PASSWORD:-secure_postgres_password_2025!}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./scripts/init-postgres.sql:/docker-entrypoint-initdb.d/init.sql:ro
+    networks:
+      - minicolab-net
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U minicolab_admin -d minicolab"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # Mini-Colab API Backend
+  api:
+    build:
+      context: ./frontend/api
+      dockerfile: Dockerfile
+    container_name: minicolab-api
+    environment:
+      - JUPYTERHUB_URL=http://jupyterhub:8081
+      - JUPYTERHUB_API_TOKEN=cd7309d0bfcfbd12fa504f0154bc96bf2ad7b91c8abd1f33d2cf3c73ad47784e
+      - DOCKER_NETWORK_NAME=minicolab-net
+      - POSTGRES_HOST=postgres
+      - POSTGRES_PORT=5432
+      - POSTGRES_DB=minicolab
+      - POSTGRES_USER=minicolab_admin
+      - POSTGRES_PASSWORD=${POSTGRES_PASSWORD:-secure_postgres_password_2025!}
+    expose:
+      - "8001"
+    networks:
+      - minicolab-net
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      hub:
+        condition: service_started
+
+  # Mini-Colab Frontend
+  frontend:
+    build:
+      context: ./frontend/web
+      dockerfile: Dockerfile
+    container_name: minicolab-frontend
+    networks:
+      - minicolab-net
+    restart: unless-stopped
+    depends_on:
+      - api
+
+volumes:
+  postgres_data:
+
+networks:
+  minicolab-net:
+    name: minicolab-net
+    driver: bridge
